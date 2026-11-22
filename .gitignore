@@ -1,0 +1,25 @@
+# Raw data (sp500_stocks.csv is 289 MB, over GitHub's 100 MB limit) — get it from Google Classroom / Kaggle
+Data/
+
+# Local run outputs and smoke tests
+out/
+out_smoke/
+runs/
+*.cache
+
+# Python / Jupyter
+__pycache__/
+.ipynb_checkpoints/
+.venv/
+
+# Node (report generator)
+node_modules/
+package-lock.json
+
+# LaTeX / office temp files
+*.aux
+*.log
+*.out
+*.toc
+~$*.docx
+.~lock.*

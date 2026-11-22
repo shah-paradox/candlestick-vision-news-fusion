@@ -1,0 +1,16 @@
+# Part 1 (tested on Kaggle: Python 3.13, Tesla T4)
+numpy
+pandas
+matplotlib
+scipy
+joblib
+pillow
+opencv-python-headless
+scikit-learn
+pyyaml
+torch
+torchvision
+ultralytics==8.3.40
+
+# notebook tooling
+jupytext
