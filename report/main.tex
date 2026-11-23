@@ -1,0 +1,711 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=1.9cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs,tabularx,array,graphicx,subcaption,amsmath,amssymb}
+\usepackage{xcolor,enumitem,caption,microtype,hyperref}
+\usepackage{titlesec}
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue,citecolor=black}
+\graphicspath{{figs/}{../part1/outputs/figures/}{../part2/outputs/figures/}}
+\captionsetup{font=small,labelfont=bf,skip=3pt}
+\setlist{nosep,leftmargin=*}
+\setlength{\parskip}{2pt}
+\titlespacing*{\section}{0pt}{8pt plus 2pt minus 2pt}{3pt}
+\titlespacing*{\subsection}{0pt}{6pt plus 1pt minus 1pt}{2pt}
+\newcommand{\best}[1]{\textbf{#1}}
+
+\title{\vspace{-1.2cm}\Large Reading Candlestick Charts and Financial News:\\[2pt]
+\large Detection, Sentiment and Next-Day Direction}
+\author{Shahmeer Amir (23I-0626) \quad Faizan Ur Rehman Khan (23I-3021)}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.7cm}
+
+\begin{abstract}
+\noindent
+We build a chart-reading pipeline and a news-reading pipeline and test whether either predicts the next-day
+direction of a market basket. From 20 S\&P~500 tickers we render 7{,}116 candlestick images (640$\times$640,
+30 trading days) in random styles and label eight patterns automatically from open, high, low and close.
+A YOLOv8n detector trained from scratch with chart-safe augmentation reaches mAP@50 = 0.785 and
+mAP@50-95 = 0.763 on 2019--2020, clearly better than no augmentation (0.694) and standard photo
+augmentation (0.618), which reverses time or swaps rising and falling prices. A ResNet18 trend CNN is not
+better than chance (accuracy 0.512, 95\,\% date-grouped CI 0.464--0.563, ROC-AUC 0.489). For news, we clean
+32{,}253 sentiment texts, train a simple RNN, a BiLSTM and a Transformer from scratch (best test macro-F1
+0.648), score 18{,}151 headlines into daily features and compare price-only, news-only,
+chart-only and fusion logistic models on the market basket. On 2019--2020 the best market model reaches
+accuracy 0.563 (95\,\% CI 0.522--0.609); the date-grouped intervals are wide, and no model is reliably better
+than the majority direction (0.556). The chart embedding adds nothing beyond past returns, and the required
+headline-shuffle test does not lower news accuracy (0.506 true versus 0.543 shuffled), so no day-level news
+signal is detected. All splits are strictly by time, and every interval keeps the trading dates together.
+\end{abstract}
+
+\section{Introduction}
+A candlestick summarises one trading day by four numbers: open, high, low and close. Traders look for short
+shapes of one to three candles (a Doji, a Hammer, a Bullish Engulfing) and believe some of them signal a
+turn. Part~1 asks whether a vision model can find these patterns in a chart image and whether it can read the
+next day's direction from the picture. The first is a perception problem with an exact answer because every
+pattern is a rule on the prices; the second is forecasting, where an accuracy a few points above the share of
+up days is already a normal result.
+
+Part~2 asks whether financial news helps the same next-day prediction. Financial language is context
+dependent (``cut its dividend'' is bad, ``cut its debt'' is good; ``rose 5\%, less than expected'' is bad), so we
+build three text models from scratch and compare them. We then turn each day's headlines into features,
+fuse them with the chart embedding from Part~1 and compare with models that use only past prices.
+
+Because we draw the charts ourselves, the pattern boxes are exact and free, and we control theme, grid,
+volume panel and moving average. All data are split by time, never at random, and every confidence interval
+resamples whole trading dates because the tickers share the same market days.
+
+\section{Part 1: Methods and Results}
+\subsection{Data, tickers and market basket}
+We use the fixed course version of the Kaggle \emph{S\&P 500 Stocks: 25 Years of Data} file
+(adjusted OHLCV) and the company table with GICS sectors. The period is 2010-01-04 to 2024-12-31
+(3{,}774 trading days). Of the 498 tickers with data in this period, 81 miss days, 25 have zero-volume days,
+30 have a high equal to a low and 14 contain runs of constant prices; the placeholder rows of SW, FERG and
+AMCR are visible. We keep 20 tickers from four sectors that have all 3{,}774 days with no such defect
+(Table~\ref{tab:tickers}). Set~A (12 tickers) trains the Part~1 models; Set~B (8) is held out and enters only
+through the market basket.
+
+\begin{table}[h]
+\centering\small
+\caption{Selected tickers. Every ticker has 3{,}774 of 3{,}774 days and no missing, zero-volume,
+high$=$low or constant-price day.}
+\label{tab:tickers}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Sector & Set A (Part 1 models) & Set B (basket only)\\
+\midrule
+Information Technology & AAPL, MSFT, NVDA, ORCL & ADBE, INTC\\
+Financials & JPM, BAC, GS & WFC, MS\\
+Health Care & JNJ, PFE, UNH & MRK, ABT\\
+Energy & XOM, CVX & COP, SLB\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The basket rebases each Set~B ticker's open, high, low and close by its own close on 2010-01-04 and multiplies
+by 100, averages the eight series each day and sums their volumes. This removes the price level of expensive
+stocks and gives Part~2 a market series. We checked all 99 ticker-days with an absolute return above 12\,\%:
+55 fall in the March--April 2020 crash, 27 are earnings or company events with a volume spike, 10 are
+market-wide news days and the remaining 7 are real moves. No jump was treated as a data error.
+
+\subsection{Exploratory analysis}
+Daily returns have fat tails: excess kurtosis is positive for every ticker (4.7 for PFE to 23.9 for CVX;
+Figure~\ref{fig:returnhist} in the appendix), so $\pm10\,\%$ days are far more frequent than a normal distribution
+predicts and the standard deviation alone understates risk. All 20 values: AAPL 5.2, MSFT 7.6, NVDA 8.1,
+ORCL 16.1, JPM 9.9, BAC 9.3, GS 8.6, JNJ 9.0, PFE 4.7, UNH 9.5, XOM 7.2, CVX 23.9, ADBE 10.7, INTC 15.8,
+WFC 8.0, MS 9.2, MRK 6.7, ABT 7.1, COP 15.3, SLB 11.3. The share of up days is 51.3\,\% in the training
+years, between 48.5\,\% and 55.2\,\% per year, and 51.1\,\% / 51.0\,\% on the test and recent images, so
+``always up'' is already right half the time.
+
+The final split is train 2010--2017, validation 2018, test 2019--2020 and recent 2023--2024; 2021--2022 are
+unused. A 30-day window and the following day must lie inside one period. A random split would be wrong
+because neighbouring windows share 29 of 30 days and all 12 tickers share the same market day, so nearly
+identical charts and the same market move would appear in training and test; the score would measure
+memorisation of known days, not prediction. The price file contains only current index members, so
+survivorship bias makes the sample look better than an investor's 2010 universe: failed and acquired
+companies are absent, average returns and up-day shares are inflated, and a model can learn ``prices tend to
+go up'' from a selected sample.
+
+\subsection{Charts, patterns and labels}
+Each image is a 30-trading-day window of one Set~A ticker, drawn with matplotlib at 640$\times$640 px
+without \texttt{bbox\_tight} so that the data-to-pixel map is exact. Theme (light, dark, blue-white), grid,
+volume panel and 10-day moving average are chosen at random per image; a sepia theme is never used in
+training and only tests robustness. Training uses 300 random end dates per ticker (3{,}600 images). Validation,
+test and recent end every four trading days on the same dates for all 12 tickers (672, 1{,}428 and 1{,}416
+images; 56, 119 and 118 dates). Because neighbouring evaluation windows overlap by 26 days, the effective
+number of independent cases is much smaller than the image count.
+
+For each candle, body $=|C-O|$, range $=H-L$, upper wick $=H-\max(O,C)$ and lower wick
+$=\min(O,C)-L$. The trend before candle $i$ uses only the same window: $r=C_{i-1}/C_{i-6}-1$, a down-trend
+if $r<-1\,\%$ and an up-trend if $r>+1\,\%$ (undefined for the first six candles). Table~\ref{tab:rules}
+lists every rule and threshold. A candle with range below 0.1\,\% of its close is treated as flat and excluded
+from all patterns, since its ratios are meaningless; the chosen tickers have no such day. A pattern gets a
+box only when all its candles are inside the window; boxes may overlap and one candle may belong to several
+patterns. The box runs from the first candle's left edge to the last candle's right edge and from the lowest
+low to the highest high, with 2 px padding; corners are converted with \texttt{ax.transData}. The trend label
+is $y=1$ when the first close after the window is above the last close in the window.
+
+\begin{table}[h]
+\centering\small
+\caption{Pattern rules (all thresholds). Hammer and Shooting Star include a trend because the same shape
+without it is a different pattern (hanging man, inverted hammer).}
+\label{tab:rules}
+\begin{tabularx}{\textwidth}{@{}l c X@{}}
+\toprule
+Pattern & Candles & Rule\\
+\midrule
+Doji & 1 & body $\le 0.10\cdot$range\\
+Hammer & 1 & down-trend; body $>0.10\cdot$range; lower wick $\ge 2\cdot$body; upper wick $\le0.15\cdot$range\\
+Shooting Star & 1 & up-trend; body $>0.10\cdot$range; upper wick $\ge 2\cdot$body; lower wick $\le0.15\cdot$range\\
+Marubozu & 1 & body $\ge0.90\cdot$range and range $\ge0.5\times$ median range of the window\\
+Bullish Engulfing & 2 & $c_1$ falling, $c_2$ rising; $O_2\le C_1$; $C_2\ge O_1$; body$_2>$body$_1$\\
+Bearish Engulfing & 2 & $c_1$ rising, $c_2$ falling; $O_2\ge C_1$; $C_2\le O_1$; body$_2>$body$_1$\\
+Morning Star & 3 & $c_1$ falling, body$_1\ge0.6$range$_1$; body$_2\le0.3$body$_1$ and $\max(O_2,C_2)\le$ mid $c_1$;
+$c_3$ rising, $C_3>$ mid $c_1$\\
+Evening Star & 3 & $c_1$ rising, body$_1\ge0.6$range$_1$; body$_2\le0.3$body$_1$ and $\min(O_2,C_2)\ge$ mid $c_1$;
+$c_3$ falling, $C_3<$ mid $c_1$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{diag_pipeline.png}
+\caption{Chart drawing and labelling. The same code that draws a candle computes its pixel box, so no box is
+marked by hand. Windows and the following day stay inside one time period.}
+\label{fig:pipeline}
+\end{figure}
+
+The training set has 26{,}457 boxes. Doji alone accounts for 43.7\,\% of them, the four rarest classes for
+3.4--3.8\,\% each (Figure~\ref{fig:boxes}b). This is the natural frequency of the shapes: Doji and Marubozu
+need one loose condition, Engulfings need a relation between two candles, and the Stars need three candles in
+a strict order. We did not resample and report detection per class instead. Figure~\ref{fig:boxes}a shows
+charts with their automatic boxes; the appendix repeats this for ten training images.
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}{0.57\textwidth}\centering
+\includegraphics[width=\linewidth]{charts_boxes.png}
+\caption{automatic boxes}
+\end{subfigure}\hfill
+\begin{subfigure}{0.40\textwidth}\centering
+\includegraphics[width=\linewidth]{pattern_freq.png}
+\caption{boxes per class}
+\end{subfigure}
+\caption{(a) Training charts with automatically computed pattern boxes. (b) Pattern boxes in the 3{,}600
+training images; Doji dominates.}
+\label{fig:boxes}
+\end{figure}
+
+\subsection{YOLOv8 detection}
+We build YOLOv8n from \texttt{yolov8n.yaml} with random initialisation, no pretrained weights, \texttt{amp=False},
+3.01\,M parameters and 8.2\,GFLOPs (Figure~\ref{fig:yolo}a). All three runs use the same settings:
+60 epochs (no early stopping), 640\,px, batch 32, SGD with $lr_0=0.01$, momentum 0.937, weight decay
+$5\cdot10^{-4}$, 3 warm-up epochs, seed 42, deterministic, \texttt{close\_mosaic}$=10$, cached images; an
+NVIDIA Tesla~T4 took 69.1, 69.5 and 69.6 minutes. Ultralytics' built-in Albumentations transforms
+(Blur, MedianBlur, ToGray, CLAHE, $p=0.01$) were switched off in all runs.
+
+Run~A sets every augmentation to zero. Run~B uses standard photo augmentation: horizontal flip $p=0.5$,
+vertical flip $p=0.2$, mosaic 1.0, rotation $\pm10^\circ$, shear $\pm5^\circ$ and colour jitter
+(hue 0.015, saturation 0.7, value 0.4). Run~C keeps only chart-safe changes: brightness (value 0.3), scale
+$\pm10\,\%$, shift $\pm5\,\%$, and a copy of the training set where each image is JPEG-compressed (quality
+30--90, $p=0.5$) and receives Gaussian noise ($\sigma=3$--10, $p=0.5$); image count and labels are unchanged.
+Table~\ref{tab:aug} explains why each Run~B transform does or does not keep chart meaning. The theme, grid,
+volume panel and moving average of Section~2.3 are data, not augmentation.
+
+\begin{table}[h]
+\centering\small
+\caption{Run B augmentations and whether they keep the meaning of a chart.}
+\label{tab:aug}
+\begin{tabularx}{\textwidth}{@{}l c X@{}}
+\toprule
+Augmentation & Keeps meaning? & Reason\\
+\midrule
+Horizontal flip ($p=0.5$) & No & Reverses time: a Bullish Engulfing read right-to-left has the large candle
+first, the trend before a Hammer lies after it, and Morning/Evening Star swap order.\\
+Vertical flip ($p=0.2$) & No & Swaps rising and falling prices: Hammer becomes a Shooting-Star shape,
+Bullish becomes Bearish Engulfing, and colours no longer match direction.\\
+Rotation $\pm10^\circ$, shear $\pm5^\circ$ & Partly & Tilts vertical wicks and horizontal bodies, changing
+body/wick ratios that define Doji, Hammer and Marubozu; boxes become loose.\\
+Mosaic & Partly & Tiles keep their geometry, but four unrelated price scales are glued together and patterns
+at tile edges are cut.\\
+Colour jitter (HSV) & Partly & Brightness is harmless, but hue and saturation can turn green candles red,
+i.e.\ change the direction cue.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}{0.62\textwidth}\centering
+\includegraphics[width=\linewidth]{diag_yolo.png}
+\caption{architecture}
+\end{subfigure}\hfill
+\begin{subfigure}{0.35\textwidth}\centering
+\includegraphics[width=\linewidth]{yolo_cm.png}
+\caption{confusion matrix, Run C}
+\end{subfigure}
+\caption{(a) YOLOv8n built from its configuration file (CSPDarknet, PAN-FPN, decoupled head). (b) Confusion
+matrix of the best run on test; almost all errors are against the background or across a rule threshold.}
+\label{fig:yolo}
+\end{figure}
+
+Table~\ref{tab:yolo} shows the test result. Run~C is best on every metric and was selected on validation
+mAP@50-95 (0.781). It improves test mAP@50-95 by 0.069 over Run~A, while Run~B is 0.076 below Run~A. Without
+augmentation the validation score peaks near epoch~25 and then falls while training loss keeps falling, a
+clear over-fitting sign. Run~B has the highest and noisiest validation loss: flipped images carry labels that
+contradict the unflipped ones. One run per setting makes a 0.01 difference noise, but gaps of about 0.07 in
+both directions agree with the reasoning in Table~\ref{tab:aug}.
+
+\begin{table}[h]
+\centering\small
+\caption{Test detection results (1{,}428 images, 10{,}398 boxes); P and R are class means. The best run is
+chosen on validation mAP@50-95.}
+\label{tab:yolo}
+\begin{tabular}{@{}l l c c c c c@{}}
+\toprule
+Run & Augmentation & P & R & mAP@50 & mAP@50-95 & Val mAP@50-95\\
+\midrule
+A & none & 0.644 & 0.710 & 0.710 & 0.694 & 0.716\\
+B & standard & 0.618 & 0.686 & 0.682 & 0.618 & 0.633\\
+\best{C} & chart-specific & \best{0.724} & \best{0.726} & \best{0.785} & \best{0.763} & \best{0.781}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The per-class results (Table~\ref{tab:perclass}) split into two groups. Shape-only patterns are nearly perfect
+(Doji and both Engulfings mAP@50 0.955--0.976, Marubozu 0.877). Trend-dependent or rare patterns are weaker
+(Hammer 0.552, Shooting Star 0.648, Morning Star 0.634, Evening Star 0.676). The trend condition compares two
+closes six days apart with a 1\,\% threshold, a small difference that is hard to read from pixels. The
+confusion matrix shows almost no confusion between pattern classes; nearly all errors are missed patterns
+(243 Shooting Stars, 185 Hammers) and extra detections where no rule fired (639 Doji, 516 Marubozu), mostly
+candles just across a threshold.
+
+\begin{table}[h]
+\centering\small
+\caption{Per-class test results of Run~C.}
+\label{tab:perclass}
+\begin{tabular}{@{}l r c c c c@{}}
+\toprule
+Class & Test boxes & Precision & Recall & mAP@50 & mAP@50-95\\
+\midrule
+Doji & 4{,}342 & 0.864 & 0.968 & 0.976 & 0.963\\
+Hammer & 435 & 0.523 & 0.531 & 0.552 & 0.539\\
+Shooting Star & 520 & 0.790 & 0.449 & 0.648 & 0.627\\
+Marubozu & 1{,}348 & 0.704 & 0.857 & 0.877 & 0.843\\
+Bullish Engulfing & 1{,}385 & 0.862 & 0.940 & 0.963 & 0.951\\
+Bearish Engulfing & 1{,}623 & 0.812 & 0.957 & 0.955 & 0.943\\
+Morning Star & 363 & 0.558 & 0.560 & 0.634 & 0.602\\
+Evening Star & 382 & 0.682 & 0.544 & 0.676 & 0.636\\
+\midrule
+All (mean) & 10{,}398 & 0.724 & 0.726 & 0.785 & 0.763\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The three training themes give nearly the same mAP@50 (0.782--0.797) and the recent period matches test
+(0.782 versus 0.785), because the rules are scale-free. Down-scaling to 480\,px with JPEG quality~25 costs
+0.025; this is not fully unseen because Run~C trained on JPEG. The real robustness test is the unseen sepia
+theme: mAP@50 falls by 0.277 to 0.508, showing that the detector relies on the exact candle colours of the
+training themes. Inference takes 4.1\,ms per image on the T4 (about 5.4\,ms including pre- and
+post-processing). Test detections with confidence scores and the six worst failure cases are in the appendix.
+
+\begin{table}[h]
+\centering\small
+\caption{Run~C mAP@50 per theme, on the recent set and under two robustness changes.}
+\label{tab:robust}
+\begin{tabular}{@{}l r c c@{}}
+\toprule
+Evaluation set & Images & mAP@50 & Change vs test\\
+\midrule
+Test, all themes & 1{,}428 & 0.785 & --\\
+\quad light / dark / blue-white & 480 / 474 / 474 & 0.783 / 0.782 / 0.797 & $-0.003$ / $-0.004$ / $+0.012$\\
+Recent 2023--2024 & 1{,}416 & 0.782 & $-0.004$\\
+Test resized to 480\,px, JPEG quality 25 & 1{,}428 & 0.760 & $-0.025$\\
+Test redrawn in unseen sepia theme & 1{,}428 & 0.508 & $-0.277$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Next-day trend CNN and chart embeddings}
+The trend model is ResNet18 with ImageNet weights and a new head
+Linear(512$\to$128) $\to$ ReLU $\to$ Dropout(0.3) $\to$ Linear(128$\to$1)
+(Figure~\ref{fig:cnn}a). The 128-d ReLU output is the chart embedding. Inputs are resized to 224$\times$224 and
+normalised with ImageNet statistics; training uses BCE, AdamW (backbone $10^{-4}$, head $10^{-3}$, weight
+decay $10^{-4}$), batch 64, at most 15 epochs and early stopping on the 2018 validation loss. It sees Set~A
+charts up to 2017 only; Set~B and the basket are never used. Baselines are always predicting the more common
+training direction (51.3\,\% up, so ``up'') and logistic regression on the last five daily returns of the same
+ticker, with $C$ chosen on 2018.
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}{0.60\textwidth}\centering
+\includegraphics[width=\linewidth]{diag_cnn.png}
+\caption{CNN and embedding}
+\end{subfigure}\hfill
+\begin{subfigure}{0.37\textwidth}\centering
+\includegraphics[width=\linewidth]{trend_cm.png}
+\caption{confusion matrices}
+\end{subfigure}
+\caption{(a) ResNet18 with a 128-d embedding layer. (b) Confusion matrices on test (top) and recent
+(bottom); the CNN predicts ``up'' for 93\,\% of test images.}
+\label{fig:cnn}
+\end{figure}
+
+The validation loss was lowest after epoch~1 (0.691) and rose afterwards while training loss fell from 0.707
+to 0.587; early stopping stopped after epoch~4 and restored the epoch-1 weights (0.9 min). The network fits
+the training charts but learns nothing that carries over to 2018. Table~\ref{tab:trend} gives the test and
+recent numbers, with 95\,\% intervals from 2{,}000 bootstrap resamples of whole trading dates (all 12 images
+of a date stay together). The CNN's test accuracy is 0.512 with CI 0.464--0.563; the interval contains 0.5,
+its difference to the majority baseline is $+0.001$ (CI $-0.015$ to $+0.017$) and ROC-AUC is 0.489. It adds
+nothing over always ``up''. Logistic regression is 1.9 points better on test but not significantly (CI
+$-0.053$ to $+0.015$), and the difference disappears on recent data. The CNN needs 3.3\,ms per image on the
+T4 and its checkpoint is 43.0\,MB.
+
+\begin{table}[h]
+\centering\small
+\caption{Next-day direction on the test (1{,}428 images, 119 days) and recent (1{,}416 images, 118 days)
+sets. Intervals resample dates.}
+\label{tab:trend}
+\begin{tabular}{@{}l l c c c c@{}}
+\toprule
+Split & Model & Accuracy & 95\,\% CI & F1 (up) & ROC-AUC\\
+\midrule
+Test & Majority (always up) & 0.511 & 0.462--0.568 & 0.677 & n/a\\
+Test & Logistic regression, 5 returns & 0.531 & 0.487--0.577 & 0.659 & 0.533\\
+Test & CNN (ResNet18) & 0.512 & 0.464--0.563 & 0.663 & 0.489\\
+Test & CNN $-$ majority & $+0.001$ & $-0.015$--$+0.017$ & & \\
+Test & CNN $-$ logistic & $-0.019$ & $-0.053$--$+0.015$ & & \\
+Recent & Majority (always up) & 0.510 & 0.465--0.552 & 0.675 & n/a\\
+Recent & Logistic regression, 5 returns & 0.511 & 0.472--0.550 & 0.657 & 0.495\\
+Recent & CNN (ResNet18) & 0.516 & 0.475--0.555 & 0.666 & 0.505\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For every trading day from 2010-02-16 to 2024-12-31 we draw the basket chart of the 30 days ending that day
+in one fixed style (light theme, no grid, volume panel on, no moving average), pass it through the CNN and
+save the 128-d output: \texttt{chart\_embeddings.npy} (3{,}745$\times$128) and
+\texttt{embedding\_index.csv}. Drawing takes about 232\,ms on one CPU core, far more than the 3.3\,ms CNN, so
+drawing dominates the cost in Part~2. Only about 26 of the 128 dimensions vary (102 are always zero), so Part~2
+drops the constant columns and reduces the rest with PCA.
+
+\section{Part 2: Methods and Results}
+\subsection{Data, cleaning and EDA}
+The sentiment file has 32{,}583 labelled texts (10{,}861 per class); 14 rows have no text and are dropped. We
+decode HTML entities (567 texts, e.g.\ \texttt{\&amp;}), remove HTML tags (0 found, no \texttt{<br>}),
+lowercase, keep letters, digits and basic punctuation and collapse spaces. Emojis occur in 50 texts and are
+removed while the text is kept. No translation service or language model is used: a text is treated as
+non-English when fewer than 80\,\% of its letters are ASCII, which catches Cyrillic, CJK, Arabic and heavily
+accented Vietnamese; 86 texts are dropped. One text becomes empty after cleaning. Before splitting we drop
+every copy of a text whose copies have different labels (46 rows, 23 texts) and then remove duplicate texts
+(183 rows). The final corpus has 32{,}253 texts, split stratified 80/10/10 into 25{,}802 / 3{,}225 / 3{,}226;
+the classes remain balanced (e.g.\ 8{,}627 positive, 8{,}592 negative and 8{,}583 neutral in training). No
+class weights are needed.
+
+The vocabulary is built from the training split only with minimum count 2, giving 16{,}639 entries including
+\texttt{<PAD>} and \texttt{<UNK>}. Texts are truncated or padded to 48 tokens, which is close to the 99th
+percentile (50); the median is 14 tokens and the 95th percentile is 40. Class-specific word counts
+(Figure~\ref{fig:p2words}) show the expected direction words: negative texts contain \emph{down}, positive
+texts \emph{up}, while neutral texts are dominated by \emph{stock}, \emph{company} and \emph{market}.
+
+The headline file has 19{,}127 rows from 2008-01-02 to 2024-03-04 on 3{,}507 dates, 5.45
+headlines per day on average (maximum 55). It contains 976 repeated title/date pairs (5.4\,\%); we keep one
+copy. After deduplication 18{,}151 headlines remain. Headline volume grows strongly over time, with the
+largest year 2023 (about 4{,}800 headlines) and a long right tail of up to 55 headlines in one day
+(Figure~\ref{fig:p2headlines}). Of the basket's 3{,}565 trading days up to 2024-03-04, 7.1\,\% have no headline;
+these days are kept with a no-news feature vector.
+
+\textbf{Timing rule.} A headline dated $t$ predicts the move from close($t$) to close($t+1$). We assume it
+appeared before the close of day $t$; the file has no time of day, so this is an explicit assumption.
+As the safer rule required by Task~5.1, the news-only model is also fitted with features from day $t-1$ only.
+
+\subsection{Sentiment models}
+All three models learn their embeddings (size 100) jointly and use the same settings: Adam, learning rate
+$10^{-3}$, batch 64, dropout 0.3, at most 15 epochs and early stopping on the validation loss (patience 3).
+The simple RNN has one 128-unit recurrent layer; the BiLSTM has two bidirectional layers of 128; the
+Transformer has two encoder blocks with $d=128$, 4 heads, feed-forward 256 and \emph{learned} position
+embeddings (Figure~\ref{fig:text}). Mean pooling over non-padding tokens feeds a linear classifier. The best
+model is chosen on validation macro-F1, never on test.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\textwidth]{diag_text.png}
+\caption{The three sentiment models share the cleaning, vocabulary, padding, embedding and training code;
+only the sequence encoder changes.}
+\label{fig:text}
+\end{figure}
+
+Table~\ref{tab:sentiment} and Figure~\ref{fig:sentcurves} give the results. All three models clearly beat
+the majority class (0.334 accuracy, macro-F1 0.167). The BiLSTM is best on test macro-F1 (0.648), 0.006
+above the Transformer and 0.023 above the simple RNN. On validation the BiLSTM and Transformer are
+effectively tied (0.6285 versus 0.6281), so one seed cannot separate them; the BiLSTM costs more parameters
+and time. The simple RNN is 2--3 points behind both gated models, which is expected because it must carry
+the whole sentence in one hidden state. The confusion matrix shows the main error: the BiLSTM finds negative
+texts best (recall 0.73) and positive texts worst (recall 0.50); 369 of 1{,}079 positive test texts are
+called negative. It predicts negative 1{,}341 times against 1{,}074 true negatives, so the decision leans
+negative when a text mixes bad and good words. Neutral is in between (recall 0.72), which fits its factual,
+less emotional language. Table~\ref{tab:hyp} reports the one-at-a-time experiments on the BiLSTM, all scored
+on validation macro-F1. Halving the hidden size to 64 or dropping dropout to 0.1 gains 0.007 and 0.004, and
+also trains faster; lowering the learning rate to $10^{-4}$ loses 0.010 and takes three times as long. The two
+gains are smaller than the gap one seed produces, so we keep the standard configuration ($128$ hidden,
+dropout $0.3$, learning rate $10^{-3}$) for the final pipeline and treat the table as an experiment.
+
+\begin{table}[h]
+\centering\small
+\caption{Sentiment results on the test split (3{,}226 texts). The majority baseline is included for scale.}
+\label{tab:sentiment}
+\begin{tabular}{@{}l c c r c@{}}
+\toprule
+Model & Accuracy & Macro-F1 & Parameters & Train time (min)\\
+\midrule
+Majority class & 0.334 & 0.167 & 0 & --\\
+Simple RNN & 0.626 & 0.625 & 1{,}693{,}727 & 2.9\\
+BiLSTM & \best{0.651} & \best{0.648} & 2{,}295{,}455 & 16.0\\
+Transformer & 0.650 & 0.642 & 1{,}948{,}319 & 16.4\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}{0.63\textwidth}\centering
+\includegraphics[width=\linewidth]{sentiment_curves.png}
+\caption{training curves}
+\end{subfigure}\hfill
+\begin{subfigure}{0.35\textwidth}\centering
+\includegraphics[width=\linewidth]{sentiment_comparison.png}
+\caption{test metrics and confusion}
+\end{subfigure}
+\caption{Sentiment models: (a) train/validation loss and validation accuracy/macro-F1; (b) test accuracy,
+macro-F1 and the confusion matrix of the best model.}
+\label{fig:sentcurves}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{Hyperparameter experiments on the best sentiment model; one setting changes at a time. All results
+are validation macro-F1.}
+\label{tab:hyp}
+\begin{tabular}{@{}l c c c c@{}}
+\toprule
+Setting & Baseline & New & Baseline val F1 & New val F1 / time (min)\\
+\midrule
+Hidden size & 128 & 64 & 0.628 & 0.636 / 4.3\\
+Dropout & 0.3 & 0.1 & 0.628 & 0.633 / 7.0\\
+Learning rate & $10^{-3}$ & $10^{-4}$ & 0.628 & 0.618 / 43.8\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Daily features, single-source models and fusion}
+The best sentiment model scores all 18{,}151 headlines. A day is summarised by the mean probabilities of
+negative, neutral and positive, $\log(1+\text{headline count})$ and a \texttt{has\_news} flag; a day with no
+headline has zero probabilities and \texttt{has\_news}$=0$ and is kept. The target is
+$y_t=1$ if basket close($t+1$)>close($t$). A day belongs to a period only when $t$ and $t+1$ are both inside
+it. Table~\ref{tab:split} gives the resulting sample sizes; 2021--2022 are unused and the recent period ends
+on 2024-03-04, so its last usable day is the previous trading day.
+
+\begin{table}[h]
+\centering\small
+\caption{Market samples after features and the $t$/$t+1$ rule.}
+\label{tab:split}
+\begin{tabular}{@{}l r r c@{}}
+\toprule
+Period & Days (samples) & Up share & Headline days\\
+\midrule
+Train 2010--2017 & 1{,}983 & 0.519 & 89.2\,\%\\
+Validation 2018 & 250 & 0.516 & 96.8\,\%\\
+Test 2019--2020 & 504 & 0.556 & 98.6\,\%\\
+Recent 2023--2024-03-04 & 292 & 0.524 & 97.9\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Price-only uses the last five daily basket returns. Chart-only uses the first 10 PCA components of the
+varying embedding columns, with the scaler and PCA fitted on 2010--2017 only. Fusion concatenates the daily
+news features and the chart components before one classifier; this early fusion lets the classifier learn
+one weight per feature and is simpler than a second-stage model. All classifiers are logistic regression with
+standardisation; $C\in\{0.01,0.1,1,10\}$ is chosen on 2018. The majority-class reference predicts the more
+common training direction. Figure~\ref{fig:fusion} shows the design.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{diag_fusion.png}
+\caption{News--chart fusion. News features and chart components are concatenated before logistic regression;
+the price-only model is a separate baseline. The lagged-news variant repeats the top branch with $t-1$.}
+\label{fig:fusion}
+\end{figure}
+
+\subsection{Test, recent and sanity results}
+On the test set (504 trading days) price-only is numerically best at 0.563 (CI 0.522--0.609), but its paired
+difference from the majority direction is only $+0.008$ (CI $-0.042$ to $+0.056$), so it is not reliable.
+The intervals are wide and overlap heavily; the only clear deficits are news-only, which is $-0.057$
+(CI $-0.109$ to $-0.004$) versus price-only and $-0.050$ (CI $-0.083$ to $-0.016$) versus majority, and fusion,
+$-0.047$ (CI $-0.089$ to $-0.002$) versus majority. Thus news dated $t$ *hurts* on test (AUC 0.468). Using only
+headlines from $t-1$ removes the loss (0.556, AUC 0.528) but is still not better than price-only
+($-0.009$, CI $-0.056$ to $+0.044$); chart-only (0.516, AUC 0.463) and fusion (0.510, AUC 0.445) add nothing
+either. On the recent period (292 days) price-only drops to 0.455 (CI 0.401--0.510), $0.068$ below majority
+(CI $-0.120$ to $-0.017$). News-only, lagged news and fusion all return 0.524, exactly the majority accuracy,
+and chart-only gives 0.517; their AUCs (0.503, 0.460, 0.527 and 0.525) stay near 0.5. In other words the models
+recover the base rate when the price signal disappears, rather than beating it. Figure~\ref{fig:market} plots
+the intervals. The headline-shuffle check permutes the test daily news vectors across days ten times: the true
+news-only model scores 0.506 accuracy / 0.468 AUC, while shuffled pairs score $0.543\pm0.012$ / $0.511\pm0.024$.
+Shuffling does not reduce performance, so there is no genuine day-level news signal to lose.
+
+\begin{table}[h]
+\centering\small
+\caption{Market-basket direction on the test (504 days) and recent (292 days) sets; 95\,\% intervals resample
+trading dates. ROC-AUC is n/a for a constant predictor.}
+\label{tab:market}
+\begin{tabular}{@{}l c c c c c@{}}
+\toprule
+Model & Test acc.\ (95\,\% CI) & Test F1 & Test AUC & Recent acc.\ (95\,\% CI) & Recent AUC\\
+\midrule
+Majority class & 0.556 [0.512, 0.597] & 0.714 & n/a & 0.524 [0.469, 0.579] & n/a\\
+Price-only & \best{0.563} [0.522, 0.609] & 0.655 & \best{0.568} & 0.455 [0.401, 0.510] & 0.462\\
+News-only & 0.506 [0.464, 0.554] & 0.652 & 0.468 & 0.524 [0.469, 0.579] & 0.503\\
+News-only ($t-1$) & 0.556 [0.512, 0.597] & 0.696 & 0.528 & 0.524 [0.469, 0.579] & 0.460\\
+Chart-only & 0.516 [0.470, 0.562] & 0.638 & 0.463 & 0.517 [0.466, 0.572] & 0.525\\
+Fusion & 0.510 [0.464, 0.556] & 0.623 & 0.445 & 0.524 [0.469, 0.579] & \best{0.527}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\textwidth]{market_accuracy.png}
+\caption{Test and recent accuracy with 95\,\% date-grouped bootstrap intervals; the dashed line is 0.5.}
+\label{fig:market}
+\end{figure}
+
+\textbf{Efficiency.} Table~\ref{tab:eff} reports training time, parameters and prediction time per item. The
+sentiment timing is per headline on CPU: the BiLSTM takes 0.53\,ms, so scoring the average 4.84 headlines of a
+test day costs about 2.6\,ms; the chart branch is dominated by the 232\,ms drawing, not the 3.3\,ms CNN. The
+logistic models fit in well under a second and predict in microseconds per day, so the fusion pipeline costs
+about 0.24\,s per day end to end.
+
+\begin{table}[h]
+\centering\small
+\caption{Training time, parameters and prediction time. Sentiment is per headline, market models per trading
+day; the news and chart market rows include the sentiment model and the chart drawing + CNN from Part~1.}
+\label{tab:eff}
+\begin{tabular}{@{}l r r r@{}}
+\toprule
+Model & Parameters & Train time (min) & Time per prediction (ms)\\
+\midrule
+Simple RNN & 1{,}693{,}727 & 2.9 & 0.07\\
+BiLSTM & 2{,}295{,}455 & 16.0 & 0.53\\
+Transformer & 1{,}948{,}319 & 16.4 & 0.52\\
+Price-only & 6 & $<0.01$ & 0.001\\
+News-only & 6 & $<0.01$ & 2.57\\
+Chart-only & 11 & $<0.01$ & 235.3\\
+Fusion & 16 & $<0.01$ & 237.9\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion}
+\textbf{Augmentation.} Horizontal and vertical flips damage chart meaning most: they reverse time or swap
+rising and falling prices, so direction-dependent labels become wrong. Rotation, shear and hue jitter also
+change the body/wick or colour cues. The results agree: standard augmentation is the worst run
+(0.618 mAP@50-95 versus 0.694 without augmentation), while chart-safe augmentation is best (0.763). The
+sepia test shows the detector still depends on the colours it saw in training, which is the main obstacle to
+reading real screenshots. On a phone, YOLOv8n (3.0\,M parameters, 8.2\,GFLOPs, about 6\,MB FP16 and 3\,MB
+INT8) would run in tens of milliseconds; the 43\,MB ResNet18 would also fit, but its prediction has no value.
+The practical problem is the input: screenshots have other colours, fonts and crops, so an app would need to
+crop the price panel and fine-tune on real app screenshots.
+
+\textbf{Chance and effective sample size.} The Part~1 CNN is not better than chance or the majority baseline:
+its accuracy CI contains 0.5 and its difference CI contains 0. The interval is wide because 1{,}428 images
+come from 119 days, tickers share days and windows overlap by 26 of 30 days. Treating images as independent
+would halve the interval and create false precision. The same warning applies to Part~2.
+
+\textbf{Themes and recent data.} YOLO is stable across the three training themes (0.782--0.797) and between
+test and recent (0.785 versus 0.782), but loses 0.28 mAP@50 on an unseen colour theme. The Part~1 CNN
+differences across themes (0.494--0.544) and between test and recent (0.512 versus 0.516) are inside the
+intervals and carry no meaning.
+
+\textbf{YOLO failures.} The most missed classes are Shooting Star, Hammer and Marubozu; the most frequent extra
+detections are Doji, Marubozu and Bearish Engulfing. The causes are hard thresholds (a body of 9\,\% or 11\,\%
+of range looks the same), trend conditions (a 1\,\% move over five closes is hard to see), crowded windows
+with overlapping boxes and non-maximum suppression, rare three-candle classes, and small candles where a few
+pixels of position error break IoU. Appendix~D shows six examples.
+
+\textbf{Part 2 --- sentiment models and prediction.} The BiLSTM is best on test macro-F1 (0.648), but it is
+only 0.006 above the Transformer and 0.0004 ahead on validation, so the ranking is weak. Sentiment often
+turns on a few local words and their order; a two-layer BiLSTM reads the sentence in both directions and keeps
+a separate memory cell, while the simple RNN must compress everything into one hidden state. The Transformer
+has to learn position and attention from 25{,}802 texts, fewer than attention usually needs: its validation
+score was still improving at epoch~6 when early stopping restored an earlier checkpoint. \emph{News does not
+improve next-day prediction}: on test the news-only model is 5.7 points below price-only with a difference CI
+that excludes zero, and shuffling news across days does not lower its score at all. On recent data price-only
+falls to 0.455 while news-only, lagged news and fusion return exactly the 0.524 base rate. \emph{The chart
+embedding adds nothing on test} (chart-only AUC 0.463, fusion 0.445); on recent data their AUCs rise to about
+0.53 but accuracy stays at the base rate. The Part~1 CNN was trained on Set~A 2010--2017 and the basket is
+Set~B, so it never saw those tickers, but it did see the same trading days and market-wide moves. Its
+embeddings can therefore look more informative in 2010--2017 --- the very years used to fit the scaler, PCA
+and model choice --- than in 2019--2020, so any edge there is not evidence of forecasting skill. The recent
+period also has 18.99 headlines per day against 4.84 on test, a large shift in the count feature, and a lower
+up share (0.524 versus 0.556), which helps explain why the simple price rule breaks down there.
+
+\textbf{Part 2 --- failure cases and data limits.} The BiLSTM calls ``australia's jetstar to cut capacity in
+january'' negative (true: neutral), reads ``eps misses by 0.38, beats on revenue'' as negative (neutral), and
+reverses ``very little not to like about this report'' (positive predicted neutral); a Morgan Stanley upgrade
+of Nvidia is also called negative. Negation, numbers, and context words such as \emph{cut} are exactly the
+cases where a bag of local cues fails. The corpus mixes tweets with news: tweets use first-person, informal
+language and typos, while our headlines are terse third-person statements, so the daily average of five to
+nineteen headline probabilities dilutes a single strong signal and treats market-wide headlines as
+company-specific. Label noise sets a ceiling: a report of two gunmen at large and a Windows XP memory-dump
+error are both labelled positive, and a ``lowest price'' advert is labelled negative. We removed 46 rows whose
+duplicates disagree, but the remaining wrong labels still teach spurious words and keep accuracy near 0.65.
+
+\section{Conclusion}
+Drawing charts ourselves produced exact labels for 7{,}116 images and a detector that reads the eight patterns
+well (mAP@50 0.785), especially shape-only patterns, and is stable across themes and years; chart-safe
+augmentation gained 0.07 mAP@50-95 over none, while standard photo augmentation lost 0.08. Reading a chart is
+not forecasting it: neither the CNN nor past returns beat chance once dates are resampled. Part~2 shows that
+a BiLSTM reads sentiment at 0.65 macro-F1, but neither the news features nor the chart embedding improves
+next-day direction over the majority baseline, and the headline-shuffle test finds no genuine day-level news
+signal. The main lesson is
+methodological: time-ordered splits and date-grouped intervals are necessary, otherwise overlapping windows and
+shared market days make weak models look precise.
+
+\section*{References}
+\small
+\begin{enumerate}[label={[\arabic*]}]
+\item Kaggle, \emph{S\&P 500 Stocks: 25 Years of Data (Updated Daily)}. Course version.
+\item Kaggle, \emph{Finance News Sentiments} (antobenedetti).
+\item Kaggle, \emph{S\&P 500 with Financial News Headlines 2008 to 2024} (dyutidasmahaptra).
+\item Jocher, G. et al., \emph{Ultralytics YOLOv8}, 2023.
+\item He, K., Zhang, X., Ren, S. and Sun, J., \emph{Deep Residual Learning for Image Recognition}, CVPR 2016.
+\item Loshchilov, I. and Hutter, F., \emph{Decoupled Weight Decay Regularization}, ICLR 2019.
+\end{enumerate}
+
+\appendix
+\section{Additional Part 1 figures}
+\begin{figure}[h]\centering
+\includegraphics[width=0.95\textwidth]{return_hist.png}
+\caption{Daily-return histograms 2010--2024 (log density, clipped at $\pm15\,\%$); dashed curve is a normal
+distribution with the same standard deviation.}\label{fig:returnhist}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.85\textwidth]{basket_split.png}
+\caption{Market basket of the eight Set~B tickers (2010-01-04 $=100$) and the four periods.}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.9\textwidth]{up_share.png}
+\caption{Share of up days by ticker and by ticker and year (Set~A).}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.95\textwidth]{yolo_loss.png}
+\caption{Training and validation losses of Runs A, B and C.}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.95\textwidth]{yolo_detections.png}
+\caption{Ten test charts with Run~C detections and confidence scores.}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.95\textwidth]{failures.png}
+\caption{Six test images with the most YOLO errors. Green: ground truth; red: prediction.}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.75\textwidth]{robustness.png}
+\caption{Same test chart drawn normally, resized to 480\,px with JPEG quality 25, and redrawn in the unseen
+sepia theme.}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.9\textwidth]{embeddings.png}
+\caption{Market-basket chart in the fixed embedding style and the 128-d embeddings over time.}\end{figure}
+
+\section{Additional Part 2 figures}
+\begin{figure}[h]\centering
+\includegraphics[width=0.8\textwidth]{sentiment_classes.png}
+\caption{Class distribution after cleaning and the split.}\label{fig:p2classes}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.8\textwidth]{sentiment_lengths.png}
+\caption{Sentence length in tokens with the chosen maximum of 48.}\label{fig:p2lengths}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.95\textwidth]{sentiment_top_words.png}
+\caption{Most frequent content words per sentiment class.}\label{fig:p2words}\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=0.95\textwidth]{headline_counts.png}
+\caption{Headlines per year and the distribution of headlines per day.}\label{fig:p2headlines}\end{figure}
+
+\end{document}

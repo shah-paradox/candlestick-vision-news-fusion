@@ -1,0 +1,4 @@
+model,setting,baseline_value,new_value,baseline_val_macro_f1,new_val_macro_f1,train_min,conclusion
+BiLSTM,hidden size,128.0,64.0,0.628454929976483,0.6355752259924446,4.309806323051452,better
+BiLSTM,dropout,0.3,0.1,0.628454929976483,0.6329058695663033,7.048325550556183,better
+BiLSTM,learning rate,0.001,0.0001,0.628454929976483,0.6182058223897685,43.798546914259596,not better

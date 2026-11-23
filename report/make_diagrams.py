@@ -97,4 +97,43 @@ arrow(ax, 10.0, 2.4, 10.0, 1.5)
 ax.text(7.5, 4.6, "Trained on Set A charts 2010–2017, early stopping on 2018 (BCE loss, AdamW); "
         "never trained on Set B or the basket", ha="center", fontsize=9)
 fig.savefig(OUT / "diag_cnn.png", dpi=200, bbox_inches="tight"); plt.close(fig)
+
+# 4. Text models ---------------------------------------------------------------------------
+fig, ax = canvas(11, 4.6, (0, 15), (0, 6.2))
+box(ax, 0.2, 2.4, 2.2, 1.4, "headline\ntext", fs=9, bold=True)
+box(ax, 3.0, 2.4, 2.4, 1.4, "lowercase, clean\nregex tokenizer\nvocab ≥ 2 + <UNK>", fs=8.5)
+box(ax, 6.0, 2.4, 2.0, 1.4, "pad / truncate\n48 tokens\nembedding 100", fs=8.5)
+box(ax, 8.6, 4.55, 2.8, 0.9, "Simple RNN\n1 layer, 128", fs=8.5)
+box(ax, 8.6, 3.3, 2.8, 0.9, "BiLSTM\n2 layers × 128", fs=8.5)
+box(ax, 8.6, 2.05, 2.8, 0.9, "Transformer\n2 blocks, 4 heads", fs=8.5)
+box(ax, 12.0, 3.0, 1.5, 1.4, "masked\nmean\npool", fs=8.5)
+box(ax, 13.9, 3.0, 0.9, 1.4, "Linear\n→ 3", fs=8.5, bold=True)
+for x0, x1 in [(2.4, 3.0), (5.4, 6.0), (8.0, 8.6)]:
+    arrow(ax, x0, 3.1, x1, 3.1)
+for y in [5.0, 3.75, 2.5]:
+    arrow(ax, 11.4, y, 12.0, 3.6)
+arrow(ax, 13.5, 3.7, 13.9, 3.7)
+ax.text(7.5, 1.1, "Cross-entropy, Adam 1e-3, batch 64, dropout 0.3, early stopping on validation loss · "
+        "best model chosen on validation macro-F1", ha="center", fontsize=8.8)
+ax.text(14.35, 2.2, "P(neg)\nP(neu)\nP(pos)", ha="center", fontsize=8)
+fig.savefig(OUT / "diag_text.png", dpi=200, bbox_inches="tight"); plt.close(fig)
+
+# 5. News + chart fusion -------------------------------------------------------------------
+fig, ax = canvas(11, 4.4, (0, 15), (0, 6))
+box(ax, 0.2, 4.2, 2.3, 1.2, "headlines\ndated t", fs=8.5, bold=True)
+box(ax, 3.0, 4.2, 2.5, 1.2, "best sentiment\nmodel (P(neg/neu/pos))", fs=8.5)
+box(ax, 6.0, 4.2, 2.5, 1.2, "daily mean probs\n+ log count\n+ has_news", fs=8.5)
+box(ax, 0.2, 0.6, 2.3, 1.2, "basket chart\n30 days ending t", fs=8.5, bold=True)
+box(ax, 3.0, 0.6, 2.5, 1.2, "Part 1 CNN\n(reference 3.3 ms)", fs=8.5)
+box(ax, 6.0, 0.6, 2.5, 1.2, "128-d embedding\n→ PCA 10\n(fit on 2010–17)", fs=8.5)
+box(ax, 9.2, 2.4, 2.6, 1.5, "concatenate\nnews features +\nchart components", fs=8.5, bold=True)
+box(ax, 12.4, 2.4, 1.4, 1.5, "logistic\nregression", fs=8.5)
+box(ax, 14.1, 2.4, 0.8, 1.5, "P(up)\nnext\nday", fs=8.5, bold=True)
+arrow(ax, 2.5, 4.8, 3.0, 4.8); arrow(ax, 5.5, 4.8, 6.0, 4.8); arrow(ax, 8.5, 4.6, 9.2, 3.6)
+arrow(ax, 2.5, 1.2, 3.0, 1.2); arrow(ax, 5.5, 1.2, 6.0, 1.2); arrow(ax, 8.5, 1.5, 9.2, 2.7)
+arrow(ax, 11.8, 3.15, 12.4, 3.15); arrow(ax, 13.8, 3.15, 14.1, 3.15)
+box(ax, 9.2, 4.85, 2.6, 0.8, "price-only: last 5 returns\n(separate baseline)", fs=8, dashed=True)
+ax.text(7.5, 0.1, "Main rule: headline dated t predicts close(t+1) > close(t); lagged variant repeats the news branch "
+        "with headlines from t−1", ha="center", fontsize=8.5)
+fig.savefig(OUT / "diag_fusion.png", dpi=200, bbox_inches="tight"); plt.close(fig)
 print("diagrams written")

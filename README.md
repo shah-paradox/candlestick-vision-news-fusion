@@ -17,9 +17,14 @@ part1/
   part1_vision.ipynb       executed notebook (Kaggle, Tesla T4) — Part 1 deliverable
   part1_vision.py          editable source of the notebook (jupytext percent format)
   outputs/                 weights, result CSVs, embeddings, figures
-part2/                     Part 2 (NLP + fusion) — in progress
+part2/
+  part2_nlp_fusion.ipynb   executed notebook — Part 2 deliverable
+  part2_nlp_fusion.py      editable source of the notebook (jupytext percent format)
+  outputs/                 result CSVs, weights, figures
 report/
-  Part1_Report.docx        report for Part 1
+  main.tex                 combined LaTeX report (Parts 1 and 2)
+  main.pdf                 compiled final report
+  Part1_Report.docx        earlier Word draft of Part 1 (superseded by main.pdf)
   build_report.js          generates the .docx (docx-js)
   make_diagrams.py         black-and-white method diagrams
   figs/                    figures used in the report
@@ -68,10 +73,44 @@ To regenerate the notebook from the source: `jupytext --to ipynb part1/part1_vis
 - Trend CNN: test accuracy 0.512, 95 % CI [0.464, 0.563] over 119 days — not better than chance or the majority baseline.
 
 ## Part 2 — News sentiment and fusion
-In progress (see `context.md` for the interface to Part 1).
+
+The Part 2 notebook cleans the sentiment corpus, trains a simple RNN, a BiLSTM and a Transformer from
+scratch for 3-class sentiment, scores the headlines into daily news features and compares price-only,
+news-only (dated `t` and `t−1`), chart-only and fusion logistic models for the next-day direction of the
+market basket from Part 1.
+
+### Setup and run
+1. Part 2 needs the four `Data/` files and the Part 1 outputs (`part1/outputs/chart_embeddings.npy` and
+   `embedding_index.csv`); the path logic finds both locally and on Kaggle.
+2. Locally: `pip install -r requirements.txt`, then run `part2/part2_nlp_fusion.ipynb` top to bottom
+   (CPU is enough, about 1.5 h for all training; a T4 GPU takes a few minutes).
+3. `RETRAIN=1` forces a full retrain. By default the notebook loads `outputs/sentiment_bundle.pt` and
+   `outputs/hyperparameter_log.csv` when they exist, so a re-run skips the slow training cells but still
+   recomputes every number and figure from the saved weights.
+4. To regenerate the notebook from the source: `jupytext --to ipynb part2/part2_nlp_fusion.py`.
+
+### Cells
+| Section | What it does |
+|---|---|
+| 0 Setup | imports, paths, seed, all hyperparameters |
+| 1 Data and EDA | cleaning, language filter, duplicates, split, vocabulary, class/length/top-word plots, headlines |
+| 2–3 Sentiment | majority baseline and simple RNN, BiLSTM, Transformer; curves, confusion matrix, failure cases, 3 hyperparameter experiments |
+| 4 Fusion | daily news features, chart PCA, price/news/chart/fusion logistic models, date-grouped bootstrap CIs, paired comparisons |
+| 5–6 | headline-shuffle sanity check, efficiency, results summary, discussion |
+
+### Outputs (`part2/outputs/`)
+`sentiment_results.csv`, `market_results.csv`, `hyperparameter_log.csv`, `market_comparisons.csv`,
+`sentiment_bundle.pt` (all three trained sentiment models), `best_sentiment.pt` (best on validation
+macro-F1), `best_fusion.joblib`, `figures/`.
+
+### Headline results
+- Sentiment (test, 3,226 texts): BiLSTM macro-F1 **0.648**, Transformer 0.642, simple RNN 0.625;
+  majority class 0.333.
+- Next-day basket direction on 2019–2020 and 2023–2024-03-04: see the report; the date-grouped intervals
+  are wide and no model is reliably better than always predicting the more common training direction.
 
 ## Who did what
 | Member | Contribution |
 |---|---|
-| Shahmeer Amir | _to fill in_ |
-| Faizan Ur Rehman Khan | _to fill in_ |
+| Shahmeer Amir | Part 1: data audit, chart rendering and pattern rules, YOLO runs and evaluation; Part 2: cleaning and EDA, sentiment baselines, report writing |
+| Faizan Ur Rehman Khan | Part 1: trend CNN, embeddings, bootstrap evaluation; Part 2: BiLSTM/Transformer, fusion and evaluation, notebook and repository |
