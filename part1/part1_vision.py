@@ -53,7 +53,7 @@ def find_data_dir():
     if root.exists():
         for p in root.rglob("sp500_stocks.csv"):
             return p.parent
-    return Path("Data")
+    return Path("Data") if Path("Data").exists() else Path("../Data")   # repo root or notebooks/
 
 DATA_DIR = find_data_dir()
 ON_KAGGLE = Path("/kaggle/working").exists()

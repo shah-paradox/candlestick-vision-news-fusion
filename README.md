@@ -112,5 +112,7 @@ macro-F1), `best_fusion.joblib`, `figures/`.
 ## Who did what
 | Member | Contribution |
 |---|---|
-| Shahmeer Amir | Part 1: data audit, chart rendering and pattern rules, YOLO runs and evaluation; Part 2: cleaning and EDA, sentiment baselines, report writing |
-| Faizan Ur Rehman Khan | Part 1: trend CNN, embeddings, bootstrap evaluation; Part 2: BiLSTM/Transformer, fusion and evaluation, notebook and repository |
+| Shahmeer Amir | Part 1: data audit, chart rendering and pattern rules, YOLOv8 detection (Runs A/B/C, evaluation, robustness, failure cases); Part 2: text cleaning and EDA, headline timing rule, majority and simple RNN baselines, BiLSTM, hyperparameter experiments |
+| Faizan Ur Rehman Khan | Part 1: trend CNN, its baselines, date-grouped bootstrap evaluation, market-basket embeddings; Part 2: Transformer encoder, daily news features, price/news/chart/fusion models, bootstrap comparisons, headline-shuffle check, efficiency |
+
+Both members wrote and reviewed the report. AI assistants were used to help understand concepts and write code.

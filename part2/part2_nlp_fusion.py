@@ -62,12 +62,22 @@ if (ROOT / "Data/dataset.csv").exists():
     DATA = ROOT / "Data"
 else:
     DATA = next(Path("/kaggle/input").rglob("dataset.csv")).parent
+# Submission ZIP layout: notebooks/, results/ (CSVs, embeddings), checkpoints/ (weights) side by side.
+SUBMISSION = (ROOT / "results/chart_embeddings.npy").exists() and not (ROOT / "part1").exists()
 if (ROOT / "part1/outputs/chart_embeddings.npy").exists():
     P1 = ROOT / "part1/outputs"
+elif SUBMISSION:
+    P1 = ROOT / "results"
 else:
     P1 = next(Path("/kaggle/input").rglob("chart_embeddings.npy")).parent
-OUT = Path("/kaggle/working") if Path("/kaggle/working").exists() else ROOT / "part2/outputs"
-FIG = OUT / "figures"
+if Path("/kaggle/working").exists():
+    OUT = Path("/kaggle/working")
+elif SUBMISSION:
+    OUT = ROOT / "results"
+else:
+    OUT = ROOT / "part2/outputs"
+CKPT = ROOT / "checkpoints" if SUBMISSION else OUT   # model weights
+FIG = OUT / "figures" / "part2" if SUBMISSION else OUT / "figures"
 FIG.mkdir(parents=True, exist_ok=True)
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print("data:", DATA.resolve(), "| part 1:", P1.resolve(), "| out:", OUT.resolve(), "| device:", DEVICE)
@@ -381,7 +391,7 @@ def n_params(model):
 # %%
 set_seed()
 trained, sent_rows, histories = {}, [], {}
-BUNDLE = OUT / "sentiment_bundle.pt"
+BUNDLE = CKPT / "sentiment_bundle.pt"
 if BUNDLE.exists() and not RETRAIN:
     b = torch.load(BUNDLE, map_location=DEVICE, weights_only=False)
     sent_results, histories = b["sent_results"], b["histories"]
@@ -810,8 +820,8 @@ market_results.to_csv(OUT / "market_results.csv", index=False)
 comparisons.to_csv(OUT / "market_comparisons.csv", index=False)
 torch.save(dict(state_dict=best_model.state_dict(),
                 model=best_name, vocab=vocab, max_len=MAX_LEN, labels=LABELS,
-                config=dict(hidden=128, dropout=0.3)), OUT / "best_sentiment.pt")
-joblib.dump(fitted["Fusion"], OUT / "best_fusion.joblib")
+                config=dict(hidden=128, dropout=0.3)), CKPT / "best_sentiment.pt")
+joblib.dump(fitted["Fusion"], CKPT / "best_fusion.joblib")
 for f in ["sentiment_results.csv", "hyperparameter_log.csv", "market_results.csv",
           "best_sentiment.pt", "best_fusion.joblib"]:
-    print(f"{f:28s}", "OK" if (OUT / f).exists() else "MISSING")
+    print(f"{f:28s}", "OK" if (OUT / f).exists() or (CKPT / f).exists() else "MISSING")
